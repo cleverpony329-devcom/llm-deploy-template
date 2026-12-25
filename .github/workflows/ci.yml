@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check .
+      - run: pytest
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t llm-service .
+      - name: Start it the way ECS does and check that it responds
+        run: |
+          docker run -d --name service --read-only -p 8000:8000 \
+            -e APP_TOKEN=ci-token-that-is-long-enough -e ANTHROPIC_API_KEY=unused llm-service
+          curl --fail --silent --retry 15 --retry-delay 1 --retry-all-errors localhost:8000/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8000/v1/ask)" = 401
+          test "$(docker exec service id -u)" = 10001
+      - if: failure()
+        run: docker logs service
+
+  infra:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false
+      - run: terraform validate
+      - run: terraform test
